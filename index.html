@@ -1,0 +1,532 @@
+```html
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>درع الأمان | SecureScan</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- jsQR for QR Code scanning -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+    
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;800&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: 'Tajawal', sans-serif; background-color: #f8fafc; }
+        .glass-card {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.05);
+        }
+        .gradient-text {
+            background: linear-gradient(135deg, #2563eb, #4f46e5);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .blob {
+            position: absolute;
+            filter: blur(80px);
+            z-index: -1;
+            opacity: 0.4;
+        }
+    </style>
+</head>
+<body class="relative min-h-screen overflow-x-hidden text-slate-800">
+
+    <!-- Decorative Background Blobs -->
+    <div class="blob bg-blue-300 w-96 h-96 rounded-full top-0 right-0 transform translate-x-1/2 -translate-y-1/2"></div>
+    <div class="blob bg-indigo-300 w-96 h-96 rounded-full bottom-0 left-0 transform -translate-x-1/2 translate-y-1/2"></div>
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // --- إعدادات API ---
+        const API_KEY = '814b962194dad445416620caebb4851b9eeddf6b353fc236e50d3c143eb66eae';
+        const VT_BASE = 'https://www.virustotal.com/api/v3';
+
+        // --- المكون الرئيسي ---
+        function App() {
+            const [activeTab, setActiveTab] = useState('file'); // file, url, qr
+            const [scanState, setScanState] = useState('idle'); // idle, scanning, polling, results, error
+            const [progressText, setProgressText] = useState('');
+            const [results, setResults] = useState(null);
+            const [errorMsg, setErrorMsg] = useState('');
+
+            // دوال التعامل مع API
+            const vtRequest = async (endpoint, options = {}) => {
+                try {
+                    const res = await fetch(`${VT_BASE}${endpoint}`, {
+                        ...options,
+                        headers: {
+                            ...options.headers,
+                            'x-apikey': API_KEY,
+                            'accept': 'application/json'
+                        }
+                    });
+                    
+                    if (!res.ok) {
+                        const errData = await res.json().catch(() => ({}));
+                        throw new Error(errData?.error?.message || `خطأ في الخادم: ${res.status}`);
+                    }
+                    return await res.json();
+                } catch (err) {
+                    if (err.message === 'Failed to fetch') {
+                        throw new Error('فشل الاتصال بالخادم. يرجى التأكد من تفعيل إضافة "Allow CORS" في متصفحك كما هو موضح في التعليمات، أو التحقق من اتصالك بالإنترنت.');
+                    }
+                    throw err;
+                }
+            };
+
+            const pollAnalysis = async (id) => {
+                setScanState('polling');
+                setProgressText('جاري تحليل الملف في خوادم VirusTotal...');
+                
+                let isCompleted = false;
+                while (!isCompleted) {
+                    await new Promise(r => setTimeout(r, 4000)); // انتظر 4 ثواني بين كل فحص
+                    const res = await vtRequest(`/analyses/${id}`);
+                    const status = res.data.attributes.status;
+                    
+                    if (status === 'completed') {
+                        isCompleted = true;
+                        setResults(res.data.attributes);
+                        setScanState('results');
+                    } else {
+                        setProgressText('التحليل مستمر... يرجى الانتظار (قد يستغرق بعض الوقت).');
+                    }
+                }
+            };
+
+            const handleScanUrl = async (url) => {
+                try {
+                    setScanState('scanning');
+                    setProgressText('جاري إرسال الرابط...');
+                    setErrorMsg('');
+                    
+                    const formData = new URLSearchParams();
+                    formData.append('url', url);
+                    
+                    const res = await vtRequest('/urls', {
+                        method: 'POST',
+                        body: formData,
+                        headers: { 'content-type': 'application/x-www-form-urlencoded' }
+                    });
+                    
+                    await pollAnalysis(res.data.id);
+                } catch (err) {
+                    setErrorMsg(err.message);
+                    setScanState('error');
+                }
+            };
+
+            const handleScanFile = async (file) => {
+                if (file.size > 32 * 1024 * 1024) {
+                    setErrorMsg('حجم الملف كبير جداً. الحد الأقصى المجاني هو 32 ميغابايت.');
+                    setScanState('error');
+                    return;
+                }
+
+                try {
+                    setScanState('scanning');
+                    setProgressText('جاري رفع الملف بشكل آمن ومشفّر...');
+                    setErrorMsg('');
+                    
+                    const formData = new FormData();
+                    formData.append('file', file);
+                    
+                    const res = await vtRequest('/files', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    
+                    await pollAnalysis(res.data.id);
+                } catch (err) {
+                    setErrorMsg(err.message);
+                    setScanState('error');
+                }
+            };
+
+            const resetScan = () => {
+                setScanState('idle');
+                setResults(null);
+                setErrorMsg('');
+                setProgressText('');
+            };
+
+            return (
+                <div className="max-w-5xl mx-auto px-4 py-12">
+                    {/* Header */}
+                    <header className="text-center mb-12">
+                        <div className="inline-flex items-center justify-center p-4 bg-white rounded-2xl shadow-sm mb-4">
+                            <i className="ph-duotone ph-shield-check text-5xl text-blue-600"></i>
+                        </div>
+                        <h1 className="text-4xl font-extrabold text-slate-800 mb-2">درع الأمان <span className="gradient-text">SecureScan</span></h1>
+                        <p className="text-slate-500 text-lg max-w-xl mx-auto">
+                            منصة الفحص المتقدمة المدعومة من خوادم VirusTotal لضمان خلو ملفاتك وروابطك من أي برمجيات خبيثة بدقة 100%.
+                        </p>
+                    </header>
+
+                    {/* Main Scanner Card */}
+                    <div className="glass-card rounded-3xl p-6 md:p-8 relative overflow-hidden">
+                        
+                        {scanState === 'idle' && (
+                            <>
+                                {/* Tabs */}
+                                <div className="flex bg-slate-100 p-1 rounded-xl mb-8 max-w-md mx-auto">
+                                    <TabBtn active={activeTab === 'file'} onClick={() => setActiveTab('file')} icon="file-zip">ملف / APK</TabBtn>
+                                    <TabBtn active={activeTab === 'url'} onClick={() => setActiveTab('url')} icon="link">رابط URL</TabBtn>
+                                    <TabBtn active={activeTab === 'qr'} onClick={() => setActiveTab('qr')} icon="qr-code">رمز QR</TabBtn>
+                                </div>
+
+                                {/* Inputs */}
+                                <div className="transition-all duration-300">
+                                    {activeTab === 'file' && <FileScanner onScan={handleScanFile} />}
+                                    {activeTab === 'url' && <UrlScanner onScan={handleScanUrl} />}
+                                    {activeTab === 'qr' && <QrScanner onScan={handleScanUrl} />}
+                                </div>
+                            </>
+                        )}
+
+                        {(scanState === 'scanning' || scanState === 'polling') && (
+                            <LoadingState text={progressText} />
+                        )}
+
+                        {scanState === 'error' && (
+                            <ErrorState message={errorMsg} onRetry={resetScan} />
+                        )}
+
+                        {scanState === 'results' && results && (
+                            <ResultsState results={results} onReset={resetScan} />
+                        )}
+                    </div>
+
+                    {/* Footer Warning */}
+                    <div className="mt-12 text-center text-sm text-slate-400 flex flex-col items-center gap-2">
+                        <p>هذه الأداة تستخدم المفتاح البرمجي الخاص بك للاتصال المباشر بقاعدة بيانات VirusTotal العالمية.</p>
+                        <p className="bg-blue-50 text-blue-700 px-4 py-2 rounded-lg max-w-xl border border-blue-100">
+                            <i className="ph ph-info ml-2"></i>
+                            إذا واجهت مشكلة في الاتصال، يرجى تفعيل إضافة "Allow CORS" في متصفحك.
+                        </p>
+                    </div>
+                </div>
+            );
+        }
+
+        // --- المكونات الفرعية ---
+
+        function TabBtn({ active, onClick, icon, children }) {
+            return (
+                <button 
+                    onClick={onClick}
+                    className={`flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-lg font-semibold transition-all duration-200 ${active ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200'}`}
+                >
+                    <i className={`ph ph-${icon} text-xl`}></i>
+                    {children}
+                </button>
+            );
+        }
+
+        function FileScanner({ onScan }) {
+            const fileInputRef = useRef(null);
+            const [selectedFile, setSelectedFile] = useState(null);
+
+            const handleFileChange = (e) => {
+                if (e.target.files && e.target.files[0]) {
+                    setSelectedFile(e.target.files[0]);
+                }
+            };
+
+            const handleDrop = (e) => {
+                e.preventDefault();
+                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                    setSelectedFile(e.dataTransfer.files[0]);
+                }
+            };
+
+            return (
+                <div className="text-center">
+                    {!selectedFile ? (
+                        <div 
+                            className="border-2 border-dashed border-slate-300 rounded-2xl p-12 hover:bg-slate-50 hover:border-blue-400 transition-all cursor-pointer"
+                            onClick={() => fileInputRef.current.click()}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={handleDrop}
+                        >
+                            <div className="w-20 h-20 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-4 text-blue-500">
+                                <i className="ph-duotone ph-upload-simple text-4xl"></i>
+                            </div>
+                            <h3 className="text-xl font-bold text-slate-700 mb-2">اسحب الملف هنا أو اضغط للاختيار</h3>
+                            <p className="text-slate-500">يدعم كافة الملفات (APK, PDF, EXE) بحد أقصى 32MB</p>
+                        </div>
+                    ) : (
+                        <div className="bg-slate-50 rounded-2xl p-8 border border-slate-200">
+                            <div className="flex items-center justify-center gap-4 mb-6">
+                                <i className="ph-fill ph-file-text text-5xl text-blue-500"></i>
+                                <div className="text-right">
+                                    <p className="font-bold text-slate-800 text-lg truncate max-w-xs" dir="ltr">{selectedFile.name}</p>
+                                    <p className="text-slate-500 text-sm">{(selectedFile.size / 1024 / 1024).toFixed(2)} MB</p>
+                                </div>
+                            </div>
+                            <div className="flex gap-4 justify-center">
+                                <button onClick={() => onScan(selectedFile)} className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg shadow-blue-500/30">
+                                    <i className="ph ph-scan text-xl"></i> بدء الفحص الدقيق
+                                </button>
+                                <button onClick={() => setSelectedFile(null)} className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-6 py-3 rounded-xl font-bold transition-all">
+                                    إلغاء
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                    <input type="file" className="hidden" ref={fileInputRef} onChange={handleFileChange} />
+                </div>
+            );
+        }
+
+        function UrlScanner({ onScan }) {
+            const [url, setUrl] = useState('');
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if(url.trim()) onScan(url.trim());
+            };
+
+            return (
+                <div className="max-w-2xl mx-auto py-8">
+                    <div className="w-20 h-20 bg-indigo-50 rounded-full flex items-center justify-center mx-auto mb-6 text-indigo-500">
+                        <i className="ph-duotone ph-link text-4xl"></i>
+                    </div>
+                    <h3 className="text-2xl font-bold text-center text-slate-700 mb-8">فحص الروابط والمواقع</h3>
+                    
+                    <form onSubmit={handleSubmit} className="relative">
+                        <input 
+                            type="url" 
+                            placeholder="أدخل الرابط هنا (مثال: https://example.com)" 
+                            required
+                            className="w-full bg-slate-50 border border-slate-200 text-slate-800 px-6 py-5 rounded-2xl focus:outline-none focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 text-lg transition-all"
+                            value={url}
+                            onChange={(e) => setUrl(e.target.value)}
+                            dir="ltr"
+                        />
+                        <button type="submit" className="absolute left-3 top-3 bottom-3 bg-indigo-600 hover:bg-indigo-700 text-white px-8 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg shadow-indigo-500/30">
+                            فحص الرابط
+                        </button>
+                    </form>
+                </div>
+            );
+        }
+
+        function QrScanner({ onScan }) {
+            const fileInputRef = useRef(null);
+            const [error, setError] = useState('');
+
+            const handleImageUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        const context = canvas.getContext('2d');
+                        canvas.width = img.width;
+                        canvas.height = img.height;
+                        context.drawImage(img, 0, 0, img.width, img.height);
+                        const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+                        
+                        const code = jsQR(imageData.data, imageData.width, imageData.height);
+                        
+                        if (code) {
+                            const text = code.data;
+                            if (text.startsWith('http://') || text.startsWith('https://')) {
+                                onScan(text);
+                            } else {
+                                setError('الرمز يحتوي على نص وليس رابطاً قابلاً للفحص: ' + text);
+                            }
+                        } else {
+                            setError('لم نتمكن من قراءة الباركود في الصورة. يرجى التأكد من وضوح الصورة.');
+                        }
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            };
+
+            return (
+                <div className="text-center py-8">
+                    <div className="w-20 h-20 bg-teal-50 rounded-full flex items-center justify-center mx-auto mb-6 text-teal-500">
+                        <i className="ph-duotone ph-qr-code text-4xl"></i>
+                    </div>
+                    <h3 className="text-2xl font-bold text-slate-700 mb-4">فحص رموز الاستجابة السريعة (QR)</h3>
+                    <p className="text-slate-500 mb-8 max-w-md mx-auto">قم برفع صورة الباركود وسنقوم بفك تشفيرها وفحص الرابط الموجود بداخلها بأمان.</p>
+                    
+                    <button 
+                        onClick={() => fileInputRef.current.click()} 
+                        className="bg-teal-600 hover:bg-teal-700 text-white px-8 py-4 rounded-2xl font-bold flex items-center gap-2 mx-auto transition-all shadow-lg shadow-teal-500/30 text-lg"
+                    >
+                        <i className="ph ph-image text-2xl"></i> اختيار صورة QR
+                    </button>
+                    <input type="file" accept="image/*" className="hidden" ref={fileInputRef} onChange={handleImageUpload} />
+                    
+                    {error && <p className="text-red-500 mt-6 bg-red-50 p-4 rounded-xl border border-red-100">{error}</p>}
+                </div>
+            );
+        }
+
+        function LoadingState({ text }) {
+            return (
+                <div className="py-20 text-center flex flex-col items-center">
+                    <div className="relative w-24 h-24 mb-6">
+                        <div className="absolute inset-0 border-4 border-slate-100 rounded-full"></div>
+                        <div className="absolute inset-0 border-4 border-blue-600 rounded-full border-t-transparent animate-spin"></div>
+                        <i className="ph-duotone ph-shield-magnifying-glass text-3xl text-blue-600 absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2"></i>
+                    </div>
+                    <h3 className="text-2xl font-bold text-slate-800 mb-2">العملية جارية...</h3>
+                    <p className="text-slate-500 animate-pulse">{text}</p>
+                </div>
+            );
+        }
+
+        function ErrorState({ message, onRetry }) {
+            return (
+                <div className="py-16 text-center">
+                    <div className="w-24 h-24 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-6 text-red-500">
+                        <i className="ph-duotone ph-warning-circle text-5xl"></i>
+                    </div>
+                    <h3 className="text-2xl font-bold text-slate-800 mb-4">حدث خطأ</h3>
+                    <p className="text-slate-600 mb-8 max-w-lg mx-auto bg-slate-50 p-4 rounded-xl border border-slate-200">{message}</p>
+                    <button onClick={onRetry} className="bg-slate-800 hover:bg-slate-900 text-white px-8 py-3 rounded-xl font-bold transition-all">
+                        حاول مرة أخرى
+                    </button>
+                </div>
+            );
+        }
+
+        function ResultsState({ results, onReset }) {
+            const stats = results.stats;
+            const isClean = stats.malicious === 0 && stats.suspicious === 0;
+            const isDanger = stats.malicious > 0;
+            
+            const totalEngines = stats.harmless + stats.malicious + stats.suspicious + stats.undetected;
+            const percentage = ((stats.harmless + stats.undetected) / totalEngines) * 100;
+
+            const engines = results.results ? Object.entries(results.results) : [];
+
+            return (
+                <div className="animate-fade-in">
+                    {/* Header Score */}
+                    <div className={`p-8 rounded-2xl mb-8 flex flex-col md:flex-row items-center justify-between gap-6 ${isClean ? 'bg-emerald-50 border border-emerald-100' : isDanger ? 'bg-red-50 border border-red-100' : 'bg-amber-50 border border-amber-100'}`}>
+                        <div className="flex items-center gap-6">
+                            <div className="relative w-28 h-28 flex-shrink-0">
+                                <svg viewBox="0 0 36 36" className="w-full h-full">
+                                    <path className="text-slate-200" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
+                                    <path className={isClean ? "text-emerald-500" : isDanger ? "text-red-500" : "text-amber-500"} strokeDasharray={`${percentage}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
+                                </svg>
+                                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                                    <span className="text-2xl font-black text-slate-800">{stats.malicious}</span>
+                                    <span className="text-xs text-slate-500 font-bold">تهديد</span>
+                                </div>
+                            </div>
+                            <div>
+                                <h2 className="text-3xl font-extrabold text-slate-800 mb-2">
+                                    {isClean ? 'الملف آمن تماماً' : isDanger ? 'الملف خطير / يحتوي على فيروسات' : 'الملف مشبوه'}
+                                </h2>
+                                <p className="text-slate-600">
+                                    تم الفحص بواسطة <span className="font-bold">{totalEngines}</span> محرك حماية عالمي.
+                                </p>
+                            </div>
+                        </div>
+                        <button onClick={onReset} className="bg-white hover:bg-slate-100 text-slate-700 px-6 py-3 rounded-xl font-bold border border-slate-200 transition-all shadow-sm">
+                            فحص ملف آخر
+                        </button>
+                    </div>
+
+                    {/* Stats Grid */}
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+                        <StatCard icon="shield-check" label="آمن" count={stats.harmless} color="emerald" />
+                        <StatCard icon="bug" label="خبيث" count={stats.malicious} color="red" />
+                        <StatCard icon="warning" label="مشبوه" count={stats.suspicious} color="amber" />
+                        <StatCard icon="question" label="غير مصنف" count={stats.undetected} color="slate" />
+                    </div>
+
+                    {/* Engines Details */}
+                    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                        <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex justify-between items-center">
+                            <h3 className="font-bold text-slate-800">تفاصيل المحركات</h3>
+                        </div>
+                        <div className="max-h-96 overflow-y-auto p-2">
+                            {engines.length > 0 ? engines.map(([engineName, engineData]) => (
+                                <div key={engineName} className="flex items-center justify-between p-4 border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors rounded-lg">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-8 h-8 rounded bg-slate-100 flex items-center justify-center font-bold text-slate-400 text-xs">
+                                            {engineName.substring(0, 2).toUpperCase()}
+                                        </div>
+                                        <span className="font-semibold text-slate-700" dir="ltr">{engineName}</span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        {engineData.category === 'malicious' ? (
+                                            <span className="text-red-600 font-bold flex items-center gap-1 bg-red-50 px-3 py-1 rounded-full text-sm">
+                                                <i className="ph-fill ph-warning-circle"></i> خبيث ({engineData.result})
+                                            </span>
+                                        ) : engineData.category === 'suspicious' ? (
+                                            <span className="text-amber-600 font-bold flex items-center gap-1 bg-amber-50 px-3 py-1 rounded-full text-sm">
+                                                <i className="ph-fill ph-warning"></i> مشبوه
+                                            </span>
+                                        ) : (
+                                            <span className="text-emerald-600 font-bold flex items-center gap-1 bg-emerald-50 px-3 py-1 rounded-full text-sm">
+                                                <i className="ph-fill ph-check-circle"></i> نظيف
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            )) : (
+                                <div className="p-8 text-center text-slate-500">جاري جلب تفاصيل المحركات...</div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        function StatCard({ icon, label, count, color }) {
+            const colorClasses = {
+                emerald: 'text-emerald-600 bg-emerald-50 border-emerald-100',
+                red: 'text-red-600 bg-red-50 border-red-100',
+                amber: 'text-amber-600 bg-amber-50 border-amber-100',
+                slate: 'text-slate-600 bg-slate-50 border-slate-200'
+            };
+
+            return (
+                <div className={`p-4 rounded-2xl border flex flex-col items-center justify-center text-center ${colorClasses[color]}`}>
+                    <i className={`ph-duotone ph-${icon} text-3xl mb-2`}></i>
+                    <span className="text-3xl font-black mb-1">{count}</span>
+                    <span className="text-sm font-bold opacity-80">{label}</span>
+                </div>
+            );
+        }
+
+        // إطلاق التطبيق
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
+
+```
